@@ -39,3 +39,7 @@ Win32/
 *.dll
 *.qm
 translations/
+CaosjAI-*.zip
+CaosjAI-*.exe
+node-installer.msi
+release.json
