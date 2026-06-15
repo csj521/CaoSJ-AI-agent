@@ -1,0 +1,518 @@
+#include "TerminalWidget.h"
+#include "InputLineEdit.h"
+#include "core/AnsiParser.h"
+#include "core/PlatformUtils.h"
+#include "core/TerminalProcess.h"
+
+#include <QApplication>
+#include <QFile>
+#include <QFontMetrics>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPlainTextEdit>
+#include <QRegularExpression>
+#include <QProcessEnvironment>
+#include <QScrollBar>
+#include <QSet>
+#include <QSettings>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTimer>
+#include <QVBoxLayout>
+
+// ── Cell & Grid ───────────────────────────────────────────────────
+
+struct Cell {
+    QChar ch = ' ';
+    QTextCharFormat fmt;
+};
+
+class TerminalGrid
+{
+public:
+    TerminalGrid(int cols = 120, int rows = 80)
+        : m_cols(cols), m_rows(rows) { resizeGrid(); }
+
+    /// Adjust visible columns without shrinking content rows
+    void resizeCols(int newCols) {
+        if (newCols == m_cols) return;
+        QVector<QVector<Cell>> old = m_grid;
+        int oldCols = m_cols;
+        m_cols = newCols;
+        for (auto &row : m_grid) row.resize(m_cols);
+        // Copy old content column-wise
+        for (int r = 0; r < qMin((int)old.size(), m_rows); ++r)
+            for (int c = 0; c < qMin(oldCols, newCols); ++c)
+                if (c < (int)old[r].size())
+                    m_grid[r][c] = old[r][c];
+        m_cursorCol = qMin(m_cursorCol, newCols - 1);
+    }
+
+    int totalRows() const { return m_rows; }
+
+    int cols() const { return m_cols; }
+    int rows() const { return m_rows; }
+
+    void clear() {
+        m_cursorRow = m_cursorCol = 0;
+        for (auto &row : m_grid)
+            for (auto &cell : row) cell = Cell();
+    }
+
+    void putChar(QChar ch, const QTextCharFormat &fmt) {
+        if (ch == '\n')      { m_cursorRow++; m_cursorCol = 0; growIfNeeded(); return; }
+        if (ch == '\r')      { m_cursorCol = 0; return; }
+        if (ch == '\t')      { int n = 4 - (m_cursorCol % 4); for (int i=0;i<n;++i) putChar(' ',fmt); return; }
+        if (m_cursorRow >= m_rows) growRows();
+        if (m_cursorCol >= m_cols) { m_cursorRow++; m_cursorCol = 0; growIfNeeded(); }
+        if (m_cursorRow < m_rows && m_cursorCol < m_cols) {
+            Cell &c = m_grid[m_cursorRow][m_cursorCol];
+            c.ch = ch; c.fmt = fmt;
+        }
+        m_cursorCol++;
+    }
+
+    void moveCursor(int row, int col) { m_cursorRow = qBound(0,row,m_rows-1); m_cursorCol = qBound(0,col,m_cols-1); }
+    void cursorUp(int n=1)    { m_cursorRow = qMax(0, m_cursorRow - n); }
+    void cursorDown(int n=1)  { m_cursorRow = qMin(m_rows-1, m_cursorRow + n); }
+    void cursorBack(int n=1)  { m_cursorCol = qMax(0, m_cursorCol - n); }
+    void cursorForward(int n=1){ m_cursorCol = qMin(m_cols-1, m_cursorCol + n); }
+
+    void eraseLine(int mode) {
+        growIfNeeded();
+        if (m_cursorRow >= m_rows) return;
+        int s = 0, e = m_cols;
+        if (mode == 0) s = m_cursorCol; else if (mode == 1) e = m_cursorCol + 1;
+        for (int c = s; c < e && c < m_cols; ++c) m_grid[m_cursorRow][c] = Cell();
+    }
+
+    void eraseDisplay(int mode) {
+        if (mode == 2) { clear(); return; }
+        int sr = (mode == 0) ? m_cursorRow : 0, sc = (mode == 0) ? m_cursorCol : 0;
+        for (int r = sr; r < m_rows; ++r)
+            for (int c = (r==sr) ? sc : 0; c < m_cols; ++c) m_grid[r][c] = Cell();
+    }
+
+    void deleteChars(int n) {
+        growIfNeeded();
+        if (m_cursorRow >= m_rows) return;
+        int col = m_cursorCol;
+        for (int c = col; c + n < m_cols; ++c) m_grid[m_cursorRow][c] = m_grid[m_cursorRow][c+n];
+        for (int c = qMax(0,m_cols-n); c < m_cols; ++c) m_grid[m_cursorRow][c] = Cell();
+    }
+
+    void render(QPlainTextEdit *edit) {
+        int lastRow = -1;
+        for (int r = m_rows-1; r >= 0; --r) {
+            for (int c = 0; c < m_cols; ++c)
+                if (m_grid[r][c].ch != ' ') { lastRow = r; break; }
+            if (lastRow >= 0) break;
+        }
+        if (lastRow < 0) lastRow = 0;
+
+        edit->setUpdatesEnabled(false);
+        edit->document()->clear();
+        QTextCursor cursor = edit->textCursor();
+        cursor.movePosition(QTextCursor::Start);
+
+        for (int r = 0; r <= lastRow; ++r) {
+            int ec = m_cols - 1;
+            while (ec >= 0 && m_grid[r][ec].ch == ' ') --ec;
+            if (ec >= 0) {
+                for (int c = 0; c <= ec; ++c)
+                    cursor.insertText(QString(m_grid[r][c].ch), m_grid[r][c].fmt);
+            }
+            if (r < lastRow) cursor.insertBlock();
+        }
+
+        edit->setUpdatesEnabled(true);
+        QScrollBar *sb = edit->verticalScrollBar();
+        if (sb) sb->setValue(sb->maximum());
+    }
+
+    void setDefaultFormat(const QTextCharFormat &fmt) { m_defaultFmt = fmt; }
+
+private:
+    void resizeGrid() { m_grid.resize(m_rows); for (auto &r : m_grid) r.resize(m_cols); }
+    void growRows(int n=20) { int old=m_rows; m_rows+=n; resizeGrid(); }
+    void growIfNeeded() { if (m_cursorRow >= m_rows) growRows(); }
+
+    QVector<QVector<Cell>> m_grid;
+    int m_cols, m_rows;
+    int m_cursorRow = 0, m_cursorCol = 0;
+    QTextCharFormat m_defaultFmt;
+};
+
+// ─────────────────────────────────────────────────────────────────
+
+TerminalWidget::TerminalWidget(const QString &workingDir, QWidget *parent)
+    : QWidget(parent)
+    , m_sessionId(QUuid::createUuid().toString(QUuid::WithoutBraces))
+    , m_workingDir(workingDir.isEmpty() ? PlatformUtils::defaultWorkingDir() : workingDir)
+{
+    m_grid = new TerminalGrid(120, 80);
+    setupUi();
+
+    m_process = new TerminalProcess(this);
+    m_ansiParser = new AnsiParser(this);
+
+    connect(m_process, &TerminalProcess::outputReady,
+            this, &TerminalWidget::onProcessOutput);
+    connect(m_process, &TerminalProcess::processFinished,
+            this, &TerminalWidget::onProcessFinished);
+    connect(m_process, &TerminalProcess::errorOccurred,
+            this, [this](const QString &msg) {
+        m_grid->putChar('\n', QTextCharFormat());
+        for (const QChar &c : QString("[错误] " + msg + "\n"))
+            m_grid->putChar(c, QTextCharFormat());
+        scheduleRender();
+    });
+
+    connect(m_inputLine, &InputLineEdit::inputSubmitted,
+            this, &TerminalWidget::onUserInput);
+    connect(m_inputLine, &InputLineEdit::interruptRequested,
+            this, &TerminalWidget::onInterrupt);
+
+    // Repeating render timer at 60fps — grid updated in memory,
+    // display refreshed on every tick for real-time thinking feedback
+    m_renderTimer = new QTimer(this);
+    m_renderTimer->setInterval(16); // 60fps
+    connect(m_renderTimer, &QTimer::timeout, this, [this]() {
+        if (m_dirty) {
+            m_dirty = false;
+            m_grid->render(m_display);
+        }
+    });
+    m_renderTimer->start();
+
+    m_grid->render(m_display);
+}
+
+TerminalWidget::~TerminalWidget()
+{
+    stopSession();
+    delete m_grid;
+}
+
+void TerminalWidget::scheduleRender()
+{
+    m_dirty = true;
+}
+
+void TerminalWidget::setupUi()
+{
+    m_monoFont = QFont("Cascadia Code", 13);
+    m_monoFont.setStyleHint(QFont::Monospace);
+    QFontInfo fi(m_monoFont);
+    if (!fi.fixedPitch()) {
+        m_monoFont = QFont("Consolas", 13);
+        m_monoFont.setStyleHint(QFont::Monospace);
+    }
+
+    m_layout = new QVBoxLayout(this);
+    m_layout->setContentsMargins(0, 0, 0, 0);
+    m_layout->setSpacing(0);
+
+    // ── Terminal display area ──
+    m_display = new QPlainTextEdit();
+    m_display->setReadOnly(true);
+    m_display->setUndoRedoEnabled(false);
+    m_display->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_display->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_display->setLineWrapMode(QPlainTextEdit::NoWrap);
+    m_display->setCursorWidth(0);
+    m_display->setFrameShape(QFrame::NoFrame);
+    m_display->setFont(m_monoFont);
+    m_display->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+
+    // ── Input bar at bottom (sizes with window) ──
+    m_inputLine = new InputLineEdit();
+    m_inputLine->setVisible(false);
+    m_inputLine->setMinimumHeight(28);
+    m_inputLine->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+
+    m_display->viewport()->installEventFilter(this);
+    m_display->viewport()->setMouseTracking(true);
+
+    m_layout->addWidget(m_display, 4);   // takes most space
+    m_layout->addWidget(m_inputLine, 0); // prefer sizeHint, still resizes
+}
+
+void TerminalWidget::startSession(const QString &workingDir)
+{
+    QString wd = workingDir.isEmpty() ? m_workingDir : workingDir;
+    if (!wd.isEmpty()) m_workingDir = wd;
+
+    m_grid->clear();
+    m_firstOutput = true;
+    m_grid->render(m_display);
+
+    QString claudeBin = PlatformUtils::findClaudeCodeBinary();
+    if (claudeBin.isEmpty()) {
+        for (const QChar &c : QString("\n[错误] 未找到 Claude Code。请先下载安装。\n"))
+            m_grid->putChar(c, QTextCharFormat());
+        m_grid->render(m_display);
+        return;
+    }
+
+    QTextCharFormat infoFmt;
+    infoFmt.setForeground(QColor("#8C8273"));
+    for (const QChar &c : QString("启动 Claude Code...\n\n"))
+        m_grid->putChar(c, infoFmt);
+    m_grid->render(m_display);
+
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    QFile sf(PlatformUtils::claudeCodeSettingsPath());
+    if (sf.open(QIODevice::ReadOnly)) {
+        QJsonDocument doc = QJsonDocument::fromJson(sf.readAll());
+        sf.close();
+        if (doc.isObject() && doc.object().contains("env")) {
+            QJsonObject envObj = doc.object()["env"].toObject();
+            for (auto it = envObj.begin(); it != envObj.end(); ++it)
+                env.insert(it.key(), it.value().toString());
+        }
+    }
+
+    bool ok = m_process->start(claudeBin, {}, m_workingDir, env);
+    if (ok) {
+        m_inputLine->setVisible(true);
+        m_inputLine->setFocus();
+        emit processStarted();
+    } else {
+        for (const QChar &c : QString("[错误] 无法启动 Claude Code 进程\n"))
+            m_grid->putChar(c, QTextCharFormat());
+        m_grid->render(m_display);
+    }
+}
+
+void TerminalWidget::stopSession()
+{
+    m_process->stop();
+    m_inputLine->setVisible(false);
+}
+
+bool TerminalWidget::isRunning() const { return m_process->isRunning(); }
+
+void TerminalWidget::clearTerminal()
+{
+    m_grid->clear();
+    m_firstOutput = true;
+    m_grid->render(m_display);
+}
+
+void TerminalWidget::applyThemeColors(const QColor &bg, const QColor &fg,
+                                      const QColor &selection)
+{
+    m_termBg = bg;
+    m_termFg = fg;
+    m_ansiParser->setDefaultColors(fg, bg);
+
+    QTextCharFormat defFmt;
+    defFmt.setForeground(fg);
+    m_grid->setDefaultFormat(defFmt);
+
+    m_display->setStyleSheet(QString(
+        "QPlainTextEdit {"
+        "  background-color: %1;"
+        "  color: %2;"
+        "  border: none;"
+        "  border-radius: 12px;"
+        "  padding: 16px;"
+        "  selection-background-color: %3;"
+        "}"
+    ).arg(bg.name(), fg.name(), selection.name()));
+}
+
+// ── Output ────────────────────────────────────────────────────────
+
+void TerminalWidget::onProcessOutput(const QByteArray &data)
+{
+    m_ansiParser->feedUtf8(data);
+    QList<AnsiChunk> chunks = m_ansiParser->flush();
+    if (!chunks.isEmpty()) {
+        processChunks(chunks);
+        scheduleRender();
+    }
+}
+
+void TerminalWidget::onProcessFinished(int exitCode)
+{
+    m_inputLine->setVisible(false);
+    QTextCharFormat fmt;
+    fmt.setForeground(QColor("#8C8273"));
+    QString msg = (exitCode == 0)
+        ? QString("\n[会话结束，退出码 %1]\n").arg(exitCode)
+        : QString("\n[会话异常退出，退出码 %1]\n").arg(exitCode);
+    for (const QChar &c : msg)
+        m_grid->putChar(c, fmt);
+    m_grid->render(m_display);
+    emit processFinished(exitCode);
+}
+
+void TerminalWidget::onUserInput(const QString &text)
+{
+    if (!m_process->isRunning()) return;
+    m_process->writeInput(text.toUtf8() + "\r\n");
+}
+
+void TerminalWidget::onInterrupt()
+{
+    if (m_process->isRunning())
+        m_process->writeInput("\x03");
+}
+
+// ── Process Chunks → Grid ─────────────────────────────────────────
+
+void TerminalWidget::processChunks(const QList<AnsiChunk> &chunks)
+{
+    // Safety net: strip ANSI orphan text fragments at session start
+    static const QSet<QString> orphans = {"0q", "0 q", " q"};
+    QList<AnsiChunk> filtered = chunks;
+    if (m_firstOutput) {
+        filtered.clear();
+        for (const AnsiChunk &ch : chunks) {
+            if (ch.action == AnsiAction::None &&
+                orphans.contains(ch.text.trimmed()))
+                continue;
+            filtered.append(ch);
+        }
+    }
+
+    for (const AnsiChunk &chunk : filtered) {
+        switch (chunk.action) {
+        case AnsiAction::None:
+            for (const QChar &c : chunk.text)
+                m_grid->putChar(c, chunk.state.toCharFormat(13));
+            break;
+        case AnsiAction::LineFeed:
+            m_grid->putChar('\n', chunk.state.toCharFormat(13)); break;
+        case AnsiAction::CarriageReturn:
+            m_grid->putChar('\r', chunk.state.toCharFormat(13)); break;
+        case AnsiAction::Tab:
+            m_grid->putChar('\t', chunk.state.toCharFormat(13)); break;
+        case AnsiAction::CursorUp:
+            m_grid->cursorUp(chunk.params.isEmpty()?1:chunk.params.first()); break;
+        case AnsiAction::CursorDown:
+            m_grid->cursorDown(chunk.params.isEmpty()?1:chunk.params.first()); break;
+        case AnsiAction::CursorForward:
+            m_grid->cursorForward(chunk.params.isEmpty()?1:chunk.params.first()); break;
+        case AnsiAction::CursorBack:
+            m_grid->cursorBack(chunk.params.isEmpty()?1:chunk.params.first()); break;
+        case AnsiAction::CursorPosition: {
+            int r = chunk.params.size()>0 ? chunk.params[0]-1 : 0;
+            int c = chunk.params.size()>1 ? chunk.params[1]-1 : 0;
+            m_grid->moveCursor(r, c); break;
+        }
+        case AnsiAction::EraseDisplay:
+            // Skip screen clears — preserves conversation history.
+            // Instead, insert a separator line and keep going.
+            if (chunk.params.isEmpty() || chunk.params.first() == 2) {
+                QTextCharFormat sepFmt;
+                sepFmt.setForeground(QColor("#B0B0B0"));
+                m_grid->putChar('\n', sepFmt);
+                for (int c = 0; c < m_grid->cols(); ++c)
+                    m_grid->putChar(QChar(0x2500), sepFmt);
+                m_grid->putChar('\n', sepFmt);
+                m_grid->putChar('\n', sepFmt);
+            }
+            break;
+        case AnsiAction::EraseLine:
+            m_grid->eraseLine(chunk.params.isEmpty()?0:chunk.params.first()); break;
+        case AnsiAction::DeleteChars:
+            m_grid->deleteChars(chunk.params.isEmpty()?1:chunk.params.first()); break;
+        case AnsiAction::SetTitle:
+            if (!chunk.text.isEmpty()) emit sessionTitleChanged(chunk.text); break;
+        case AnsiAction::Bell:
+            QApplication::beep(); break;
+        default: break;
+        }
+    }
+}
+
+// ── Mouse Click / Hover → Option Selection ────────────────────────
+
+/// Check if the given line contains a selectable option. Returns option
+/// number (1-based) if found, 0 otherwise.
+static int detectOption(const QString &line)
+{
+    static QRegularExpression optRx(
+        R"(^\s*>?\s*(\d+)\s*[\.\)、]\s)");
+    QRegularExpressionMatch m = optRx.match(line);
+    if (m.hasMatch())
+        return m.captured(1).toInt();
+    // Also match "Enter to confirm" style prompts
+    if (line.contains("Enter to confirm", Qt::CaseInsensitive) ||
+        line.contains("Enter · Esc", Qt::CaseInsensitive))
+        return -1;
+    return 0;
+}
+
+bool TerminalWidget::eventFilter(QObject *obj, QEvent *event)
+{
+    if (obj != m_display->viewport() || !m_process || !m_process->isRunning())
+        return QWidget::eventFilter(obj, event);
+
+    if (event->type() == QEvent::MouseMove) {
+        auto *me = static_cast<QMouseEvent *>(event);
+        QTextCursor cursor = m_display->cursorForPosition(me->pos());
+        cursor.movePosition(QTextCursor::StartOfBlock, QTextCursor::MoveAnchor);
+        cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        int opt = detectOption(cursor.selectedText());
+        if (opt != 0) {
+            m_display->viewport()->setCursor(Qt::PointingHandCursor);
+            m_display->setToolTip(opt > 0
+                ? QString("点击选择选项 %1").arg(opt)
+                : "点击确认");
+        } else {
+            m_display->viewport()->setCursor(Qt::IBeamCursor);
+            m_display->setToolTip(QString());
+        }
+    }
+
+    if (event->type() == QEvent::MouseButtonPress) {
+        auto *me = static_cast<QMouseEvent *>(event);
+        if (me->button() == Qt::LeftButton) {
+            QTextCursor cursor = m_display->cursorForPosition(me->pos());
+            cursor.movePosition(QTextCursor::StartOfBlock, QTextCursor::MoveAnchor);
+            cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+            int opt = detectOption(cursor.selectedText());
+            if (opt > 0) {
+                m_process->writeInput((QString::number(opt) + "\r\n").toUtf8());
+                return true;
+            }
+            if (opt == -1) {
+                m_process->writeInput("\r\n");
+                return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(obj, event);
+}
+
+// ── Resize ────────────────────────────────────────────────────────
+
+void TerminalWidget::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+
+    // Recalculate terminal cols from display widget's viewport width
+    if (m_display && m_grid) {
+        QFontMetrics fm(m_monoFont);
+        int cellW = qMax(1, fm.horizontalAdvance('W'));
+        int cellH = qMax(1, fm.height());
+        int cols = qMax(40, m_display->viewport()->width() / cellW);
+        int rows = qMax(24, m_display->viewport()->height() / cellH);
+
+        // Only resize columns — rows grow unbounded (scrollback)
+        if (cols != m_grid->cols()) {
+            m_grid->resizeCols(cols);
+            m_grid->render(m_display);
+        }
+
+        // Notify PTY of the VISIBLE terminal size (Claude Code redraws to fit)
+        if (m_process)
+            m_process->resizeTerminal(cols, rows);
+    }
+}

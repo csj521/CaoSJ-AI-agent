@@ -1,0 +1,18 @@
+<RCC>
+    <qresource prefix="/">
+        <file>themes/warm-white.qss</file>
+        <file>themes/minimal-white.qss</file>
+        <file>themes/dark-ios.qss</file>
+        <file>icons/plus.svg</file>
+        <file>icons/folder.svg</file>
+        <file>icons/download.svg</file>
+        <file>icons/gear.svg</file>
+        <file>icons/stop.svg</file>
+        <file>icons/trash.svg</file>
+        <file>icons/app.svg</file>
+        <file>icons/app-icon.png</file>
+        <file>icons/theme-warm.svg</file>
+        <file>icons/theme-minimal.svg</file>
+        <file>icons/theme-dark.svg</file>
+    </qresource>
+</RCC>
