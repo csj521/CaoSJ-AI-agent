@@ -6,9 +6,9 @@
 
 void AnsiRenderState::reset()
 {
-    // Default to dark text on light bg — visible on most themes
     foreground = QColor("#1C1C1E");
     background = QColor("#FFFFFF");
+    defaultBg  = QColor("#FFFFFF");
     bold = italic = underline = dim = inverse = concealed = false;
 }
 
@@ -16,6 +16,7 @@ void AnsiRenderState::resetToColors(const QColor &fg, const QColor &bg)
 {
     foreground = fg;
     background = bg;
+    defaultBg  = bg;
     bold = italic = underline = dim = inverse = concealed = false;
 }
 
@@ -29,7 +30,9 @@ QTextCharFormat AnsiRenderState::toCharFormat(int defaultFontSize) const
     if (concealed) fg = bg;
 
     fmt.setForeground(fg);
-    if (bg != Qt::black)
+    // Only set background if it differs from terminal default —
+    // avoids white blocks behind characters in dark themes
+    if (bg != defaultBg && bg.alpha() > 0)
         fmt.setBackground(bg);
 
     QFont font("Cascadia Code", defaultFontSize);
@@ -125,8 +128,11 @@ void AnsiParser::feedUtf8(const QByteArray &data)
 
 void AnsiParser::setDefaultColors(const QColor &fg, const QColor &bg)
 {
+    m_themeFg = fg;
+    m_themeBg = bg;
     m_renderState.foreground = fg;
     m_renderState.background = bg;
+    m_renderState.defaultBg  = bg;
 }
 
 QList<AnsiChunk> AnsiParser::flush()
@@ -325,7 +331,9 @@ void AnsiParser::applySgrCode(int code)
             return;
         }
         if (m_sgrParams[0] == 48 && m_sgrParams[1] == 5 && m_sgrCount >= 3) {
-            m_renderState.background = xterm256ToColor(m_sgrParams[2]);
+            QColor c = xterm256ToColor(m_sgrParams[2]);
+            if (c.lightness() < 20) c = m_themeBg;
+            m_renderState.background = c;
             m_sgrCount = 0;
             return;
         }
@@ -335,7 +343,9 @@ void AnsiParser::applySgrCode(int code)
             return;
         }
         if (m_sgrParams[0] == 48 && m_sgrParams[1] == 2 && m_sgrCount >= 5) {
-            m_renderState.background = QColor(m_sgrParams[2], m_sgrParams[3], m_sgrParams[4]);
+            QColor c(m_sgrParams[2], m_sgrParams[3], m_sgrParams[4]);
+            if (c.lightness() < 20) c = m_themeBg;
+            m_renderState.background = c;
             m_sgrCount = 0;
             return;
         }
@@ -345,7 +355,13 @@ void AnsiParser::applySgrCode(int code)
     m_sgrCount = 0;
 
     switch (code) {
-    case 0:  m_renderState.reset(); break;
+    case 0:  {
+        m_renderState.reset();
+        m_renderState.foreground = m_themeFg;
+        m_renderState.background = m_themeBg;
+        m_renderState.defaultBg  = m_themeBg;
+        break;
+    }
     case 1:  m_renderState.bold = true; break;
     case 2:  m_renderState.dim = true; break;
     case 3:  m_renderState.italic = true; break;
@@ -375,7 +391,13 @@ void AnsiParser::applySgrCode(int code)
     // Standard background colors
     case 40: case 41: case 42: case 43:
     case 44: case 45: case 46: case 47:
-        m_renderState.background = ansiToQColor(code - 40, false);
+        {
+            QColor c = ansiToQColor(code - 40, false);
+            // Map "pure black" background to theme background
+            if (c == QColor(0, 0, 0))
+                c = m_themeBg;
+            m_renderState.background = c;
+        }
         break;
     case 48:
         // Start of extended background: 48;5;N or 48;2;R;G;B
@@ -395,7 +417,13 @@ void AnsiParser::applySgrCode(int code)
     // Bright background colors
     case 100: case 101: case 102: case 103:
     case 104: case 105: case 106: case 107:
-        m_renderState.background = ansiToQColor(code - 100, true);
+        {
+            QColor c = ansiToQColor(code - 100, true);
+            // Map bright-black (gray) to theme background on light themes
+            if (c.lightness() < 60 && m_themeBg.lightness() > 128)
+                c = m_themeBg;
+            m_renderState.background = c;
+        }
         break;
 
     default:

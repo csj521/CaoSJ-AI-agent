@@ -11,6 +11,7 @@
 struct AnsiRenderState {
     QColor foreground = Qt::white;
     QColor background = Qt::black;
+    QColor defaultBg  = Qt::black; // terminal default — don't emit bg if matches
     bool bold      = false;
     bool italic    = false;
     bool underline = false;
@@ -68,6 +69,10 @@ public:
 
     /// Set the default foreground/background colors (for ANSI reset / SGR 0)
     void setDefaultColors(const QColor &fg, const QColor &bg);
+
+    /// Cached theme colors
+    QColor m_themeFg;
+    QColor m_themeBg;
 
     /// Drain all accumulated parsed chunks
     QList<AnsiChunk> flush();

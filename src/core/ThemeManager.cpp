@@ -7,6 +7,7 @@
 #include <QPalette>
 #include <QSettings>
 #include <QStyleFactory>
+#include <QWidget>
 
 static const char *SETTINGS_ORG   = "CaosjAI";
 static const char *SETTINGS_APP   = "CaosjAI";
@@ -35,7 +36,56 @@ void ThemeManager::applyTheme(AppTheme theme)
 
 void ThemeManager::applyThemeToApp(AppTheme theme, QApplication *app)
 {
-    // 1. Load QSS from resource
+    // 1. Set palette FIRST (used by elements not covered by QSS)
+    QPalette pal;
+    switch (theme) {
+    case AppTheme::WarmWhite:
+        pal.setColor(QPalette::Window,     QColor("#F9F6F1"));
+        pal.setColor(QPalette::WindowText, QColor("#2C2416"));
+        pal.setColor(QPalette::Base,       QColor("#FFFFFF"));
+        pal.setColor(QPalette::Text,       QColor("#3D3226"));
+        pal.setColor(QPalette::Button,     QColor("#E8853B"));
+        pal.setColor(QPalette::ButtonText, QColor("#FFFFFF"));
+        pal.setColor(QPalette::Highlight,  QColor(232, 133, 59, 40));
+        pal.setColor(QPalette::HighlightedText, QColor("#2C2416"));
+        pal.setColor(QPalette::ToolTipBase, QColor("#FFFFFF"));
+        pal.setColor(QPalette::ToolTipText, QColor("#2C2416"));
+        pal.setColor(QPalette::Link,       QColor("#E8853B"));
+        break;
+    case AppTheme::MinimalWhite:
+        pal.setColor(QPalette::Window,     QColor("#F2F2F7"));
+        pal.setColor(QPalette::WindowText, QColor("#1C1C1E"));
+        pal.setColor(QPalette::Base,       QColor("#FFFFFF"));
+        pal.setColor(QPalette::Text,       QColor("#1C1C1E"));
+        pal.setColor(QPalette::Button,     QColor("#007AFF"));
+        pal.setColor(QPalette::ButtonText, QColor("#FFFFFF"));
+        pal.setColor(QPalette::Highlight,  QColor(0, 122, 255, 40));
+        pal.setColor(QPalette::HighlightedText, QColor("#1C1C1E"));
+        pal.setColor(QPalette::ToolTipBase, QColor("#FFFFFF"));
+        pal.setColor(QPalette::ToolTipText, QColor("#1C1C1E"));
+        pal.setColor(QPalette::Link,       QColor("#007AFF"));
+        break;
+    case AppTheme::DarkIos:
+        pal.setColor(QPalette::Window,     QColor("#1C1C1E"));
+        pal.setColor(QPalette::WindowText, QColor("#F5F5F7"));
+        pal.setColor(QPalette::Base,       QColor("#2C2C2E"));
+        pal.setColor(QPalette::Text,       QColor("#E5E5EA"));
+        pal.setColor(QPalette::Button,     QColor("#0A84FF"));
+        pal.setColor(QPalette::ButtonText, QColor("#FFFFFF"));
+        pal.setColor(QPalette::Highlight,  QColor(10, 132, 255, 60));
+        pal.setColor(QPalette::HighlightedText, QColor("#FFFFFF"));
+        pal.setColor(QPalette::ToolTipBase, QColor("#2C2C2E"));
+        pal.setColor(QPalette::ToolTipText, QColor("#E5E5EA"));
+        pal.setColor(QPalette::Link,       QColor("#0A84FF"));
+        break;
+    }
+    pal.setColor(QPalette::Disabled, QPalette::WindowText, QColor("#8E8E93"));
+    pal.setColor(QPalette::Disabled, QPalette::Text, QColor("#8E8E93"));
+    pal.setColor(QPalette::Disabled, QPalette::ButtonText, QColor("#8E8E93"));
+
+    app->setPalette(pal);
+
+    // 2. Load and apply QSS (overrides palette for styled widgets)
     QString qssPath = themeQssPath(theme);
     QFile qssFile(qssPath);
     QString styleSheet;
@@ -44,45 +94,14 @@ void ThemeManager::applyThemeToApp(AppTheme theme, QApplication *app)
         qssFile.close();
     }
 
-    // 2. Set Fusion as base style for clean cross-platform look
     app->setStyle(QStyleFactory::create("Fusion"));
     app->setStyleSheet(styleSheet);
 
-    // 3. Apply base palette for widgets not covered by QSS
-    QPalette pal = app->palette();
-    switch (theme) {
-    case AppTheme::WarmWhite:
-        pal.setColor(QPalette::Window, QColor("#F9F6F1"));
-        pal.setColor(QPalette::WindowText, QColor("#2C2416"));
-        pal.setColor(QPalette::Base, QColor("#FFFFFF"));
-        pal.setColor(QPalette::Text, QColor("#3D3226"));
-        pal.setColor(QPalette::Button, QColor("#E8853B"));
-        pal.setColor(QPalette::ButtonText, QColor("#FFFFFF"));
-        pal.setColor(QPalette::Highlight, QColor(232, 133, 59, 40));
-        pal.setColor(QPalette::HighlightedText, QColor("#2C2416"));
-        break;
-    case AppTheme::MinimalWhite:
-        pal.setColor(QPalette::Window, QColor("#F2F2F7"));
-        pal.setColor(QPalette::WindowText, QColor("#1C1C1E"));
-        pal.setColor(QPalette::Base, QColor("#FFFFFF"));
-        pal.setColor(QPalette::Text, QColor("#1C1C1E"));
-        pal.setColor(QPalette::Button, QColor("#007AFF"));
-        pal.setColor(QPalette::ButtonText, QColor("#FFFFFF"));
-        pal.setColor(QPalette::Highlight, QColor(0, 122, 255, 40));
-        pal.setColor(QPalette::HighlightedText, QColor("#1C1C1E"));
-        break;
-    case AppTheme::DarkIos:
-        pal.setColor(QPalette::Window, QColor("#1C1C1E"));
-        pal.setColor(QPalette::WindowText, QColor("#F5F5F7"));
-        pal.setColor(QPalette::Base, QColor("#2C2C2E"));
-        pal.setColor(QPalette::Text, QColor("#E5E5EA"));
-        pal.setColor(QPalette::Button, QColor("#0A84FF"));
-        pal.setColor(QPalette::ButtonText, QColor("#FFFFFF"));
-        pal.setColor(QPalette::Highlight, QColor(10, 132, 255, 60));
-        pal.setColor(QPalette::HighlightedText, QColor("#FFFFFF"));
-        break;
+    // 3. Force full repaint — ensures all widgets pick up new palette + QSS
+    app->setPalette(pal); // re-apply after stylesheet
+    for (QWidget *w : app->allWidgets()) {
+        w->setPalette(pal);
     }
-    app->setPalette(pal);
 
     m_currentTheme = theme;
     emit themeChanged(theme);

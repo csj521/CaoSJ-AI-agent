@@ -8,6 +8,7 @@ QWidget {
     font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
     font-size: 13px;
     color: #F5F5F7;
+    background-color: #1C1C1E;
 }
 
 QMainWindow {

@@ -134,6 +134,48 @@ public:
 
     void setDefaultFormat(const QTextCharFormat &fmt) { m_defaultFmt = fmt; }
 
+    /// Check if a char is a Unicode block element (U+2580-U+259F)
+    static bool isBlockChar(QChar ch) {
+        ushort u = ch.unicode();
+        return u >= 0x2580 && u <= 0x259F;
+    }
+
+    /// Update cells whose foreground/background match old theme colors
+    void recolor(const QColor &oldFg, const QColor &oldBg,
+                 const QColor &newFg, const QColor &newBg) {
+        auto isDefaultBg = [&](const QColor &c) -> bool {
+            if (!c.isValid() || c.alpha() == 0) return true;
+            if (c == oldBg) return true;
+            if (c == QColor(Qt::black)) return true;
+            if (c.lightness() < 20) return true;
+            return false;
+        };
+
+        bool isLightTheme = newBg.lightness() > 128;
+
+        for (auto &row : m_grid)
+            for (auto &cell : row) {
+                QColor fg = cell.fmt.foreground().color();
+                QColor bg = cell.fmt.background().color();
+
+                // Foreground recolor
+                bool fgIsDefault = (fg == oldFg || fg == QColor(Qt::black) ||
+                                    (fg.lightness() < 20 && !isLightTheme));
+                // Block chars on light themes: force to a visible dark tone
+                bool blockOnLight = isBlockChar(cell.ch) && isLightTheme &&
+                                    fg.lightness() < 60;
+                if (fgIsDefault || blockOnLight)
+                    cell.fmt.setForeground(newFg);
+
+                // Background recolor
+                if (isDefaultBg(bg))
+                    cell.fmt.setBackground(newBg);
+                // Block chars with inverted bg on light themes
+                if (blockOnLight && !isDefaultBg(bg) && bg.lightness() < 60)
+                    cell.fmt.setBackground(newBg);
+            }
+    }
+
 private:
     void resizeGrid() { m_grid.resize(m_rows); for (auto &r : m_grid) r.resize(m_cols); }
     void growRows(int n=20) { int old=m_rows; m_rows+=n; resizeGrid(); }
@@ -182,6 +224,9 @@ TerminalWidget::TerminalWidget(const QString &workingDir, QWidget *parent)
     connect(m_renderTimer, &QTimer::timeout, this, [this]() {
         if (m_dirty) {
             m_dirty = false;
+            // Fix dark backgrounds that slipped through ANSI mapping
+            m_grid->recolor(QColor(), QColor(Qt::black), m_termFg, m_termBg);
+            m_grid->recolor(QColor(), QColor(0,0,0),    m_termFg, m_termBg);
             m_grid->render(m_display);
         }
     });
@@ -305,6 +350,9 @@ void TerminalWidget::clearTerminal()
 void TerminalWidget::applyThemeColors(const QColor &bg, const QColor &fg,
                                       const QColor &selection)
 {
+    QColor oldBg = m_termBg;
+    QColor oldFg = m_termFg;
+
     m_termBg = bg;
     m_termFg = fg;
     m_ansiParser->setDefaultColors(fg, bg);
@@ -312,6 +360,23 @@ void TerminalWidget::applyThemeColors(const QColor &bg, const QColor &fg,
     QTextCharFormat defFmt;
     defFmt.setForeground(fg);
     m_grid->setDefaultFormat(defFmt);
+
+    // Update grid cells that use old theme colors
+    m_grid->recolor(oldFg, oldBg, fg, bg);
+
+    // Update input line to match theme
+    QColor border = bg.lightness() < 128 ? QColor("#38383A") : QColor("#E8E0D5");
+    m_inputLine->setStyleSheet(QString(
+        "QLineEdit {"
+        "  background-color: %1;"
+        "  border: 1px solid %2;"
+        "  border-radius: 10px;"
+        "  padding: 10px 16px;"
+        "  font-family: 'Cascadia Code', 'Consolas', monospace;"
+        "  font-size: 13px;"
+        "  color: %3;"
+        "}"
+    ).arg(bg.name(), border.name(), fg.name()));
 
     m_display->setStyleSheet(QString(
         "QPlainTextEdit {"
@@ -323,6 +388,8 @@ void TerminalWidget::applyThemeColors(const QColor &bg, const QColor &fg,
         "  selection-background-color: %3;"
         "}"
     ).arg(bg.name(), fg.name(), selection.name()));
+
+    m_grid->render(m_display);
 }
 
 // ── Output ────────────────────────────────────────────────────────
