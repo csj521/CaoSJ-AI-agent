@@ -137,7 +137,11 @@ void InstallerDialog::setupUi()
     m_methodGroup->addButton(m_scriptRadio, 2);
     methodLayout->addWidget(m_scriptRadio);
 
-    m_scriptRadio->setChecked(true); // default to native script
+    // Default to npm — native script needs direct internet to downloads.claude.ai
+    if (m_prereq.nodeOk && m_prereq.npmOk)
+        m_npmRadio->setChecked(true);
+    else
+        m_scriptRadio->setChecked(true);
 
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
     connect(m_methodGroup, &QButtonGroup::idClicked,

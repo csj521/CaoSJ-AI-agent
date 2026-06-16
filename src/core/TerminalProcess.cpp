@@ -71,8 +71,20 @@ bool TerminalProcess::start(const QString &command, const QStringList &args,
     QString wd = workingDir.isEmpty() ? QDir::homePath() : workingDir;
 
 #ifdef Q_OS_WIN
-    if (m_useConPty && command.endsWith(".exe", Qt::CaseInsensitive)) {
-        bool ok = startConPty(command, args, wd, env);
+    if (m_useConPty) {
+        // For .cmd/.bat, wrap with cmd.exe /c for ConPTY
+        QString actualCmd = command;
+        QStringList actualArgs = args;
+        if (command.endsWith(".cmd", Qt::CaseInsensitive) ||
+            command.endsWith(".bat", Qt::CaseInsensitive)) {
+            actualCmd = "cmd.exe";
+            actualArgs.clear();
+            actualArgs << "/c" << command;
+            actualArgs.append(args);
+        } else if (!command.endsWith(".exe", Qt::CaseInsensitive)) {
+            // No extension — try as-is, may be a native binary
+        }
+        bool ok = startConPty(actualCmd, actualArgs, wd, env);
         if (ok) {
             m_running = true;
             return true;

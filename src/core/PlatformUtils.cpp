@@ -36,15 +36,18 @@ QString findClaudeCodeBinary()
 {
     QStringList searchPaths;
 
-    // Check native Claude Code exe (bundled by npm installer) — highest priority
+    // Native Claude Code exe (bundled by npm)
     searchPaths << QDir::homePath() + "/AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/bin";
 
-    // Common npm global paths on Windows (fast, no processes)
-    searchPaths << QDir::homePath() + "/AppData/Roaming/npm";
+    // Native installer paths (install.ps1 / winget)
     searchPaths << QDir::homePath() + "/AppData/Local/AnthropicClaude";
+    searchPaths << QDir::homePath() + "/AppData/Local/AnthropicClaude/bin";
+    searchPaths << QDir::homePath() + "/AppData/Local/Programs/Claude Code";
+    searchPaths << "C:/Program Files/Claude Code";
     searchPaths << QDir::homePath() + "/.local/bin";
 
-    // Check common npm prefix locations without running npm
+    // npm global paths
+    searchPaths << QDir::homePath() + "/AppData/Roaming/npm";
     searchPaths << QDir::homePath() + "/AppData/Roaming/npm/node_modules/.bin";
     searchPaths << QDir::homePath() + "/AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/dist";
 
