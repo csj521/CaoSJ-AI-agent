@@ -31,8 +31,8 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Create desktop shortcut"; GroupDescription: "Additional:"
-Name: "installnode"; Description: "Install Node.js (required by Claude Code)"; GroupDescription: "Runtime:"
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional tasks";
+Name: "installnode"; Description: "Install Node.js (required by Claude Code)"; GroupDescription: "Runtime";
 
 [Files]
 ; Main app
