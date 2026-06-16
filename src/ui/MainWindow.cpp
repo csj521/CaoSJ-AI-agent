@@ -42,9 +42,10 @@ MainWindow::MainWindow(QWidget *parent)
     // Init status bar immediately
     statusBar()->showMessage("就绪");
 
-    // Defer initial session creation to after the event loop starts
-    // so the window appears immediately and doesn't block on process startup
-    QTimer::singleShot(100, this, &MainWindow::onNewSession);
+    // Defer session creation until window is fully laid out and painted.
+    // This ensures the terminal viewport has its final size, so the grid
+    // is calculated correctly and the TUI displays without truncation.
+    QTimer::singleShot(500, this, &MainWindow::onNewSession);
 }
 
 MainWindow::~MainWindow()
@@ -59,8 +60,8 @@ void MainWindow::setupUi()
 {
     setWindowTitle("Caosj AI AGENT");
     setWindowIcon(QIcon(":/icons/app-icon.png"));
-    resize(1200, 800);
-    setMinimumSize(800, 500);
+    resize(1360, 900);
+    setMinimumSize(920, 600);
 
     // Central widget: tabbed terminal container
     m_tabWidget = new SessionTabWidget(m_sessionMgr, this);
@@ -78,6 +79,13 @@ void MainWindow::setupToolbar()
     m_openFolderAction = m_toolBar->addAction(
         QIcon(":/icons/folder.svg"), "选择工作目录");
     m_openFolderAction->setToolTip("选择文件夹并在其中启动 Claude Code");
+
+    // ── Auto Confirm ──
+    m_autoConfirmAction = m_toolBar->addAction(
+        QIcon(":/icons/auto-confirm.svg"), "自动确认");
+    m_autoConfirmAction->setCheckable(true);
+    m_autoConfirmAction->setToolTip("自动确认 yes/no 提示（无需手动点击）");
+    m_autoConfirmAction->setChecked(false);
 
     // ── New Session ──
     m_newSessionAction = m_toolBar->addAction(
@@ -173,8 +181,8 @@ void MainWindow::setupConnections()
     connect(m_sessionMgr, &SessionManager::sessionCreated,
             this, [this](const QString &id, TerminalWidget *widget) {
         QString title = m_sessionMgr->infoForSession(id).title;
-        // Apply current theme colors to the new terminal
         applyThemeToTerminal(widget);
+        widget->setAutoConfirm(m_autoConfirmAction->isChecked());
         m_tabWidget->addSessionTab(widget, title);
         onUpdateStatusBar();
     });
@@ -190,6 +198,8 @@ void MainWindow::setupConnections()
     // Toolbar actions
     connect(m_openFolderAction, &QAction::triggered,
             this, &MainWindow::onOpenFolder);
+    connect(m_autoConfirmAction, &QAction::toggled,
+            this, &MainWindow::onAutoConfirmToggled);
     connect(m_newSessionAction, &QAction::triggered,
             this, &MainWindow::onNewSession);
     connect(m_downloadAction, &QAction::triggered,
@@ -203,6 +213,27 @@ void MainWindow::setupConnections()
 }
 
 // ── Slots ─────────────────────────────────────────────────────────
+
+void MainWindow::onAutoConfirmToggled(bool checked)
+{
+    for (const QString &id : m_sessionMgr->sessionIds()) {
+        TerminalWidget *tw = m_sessionMgr->widgetForSession(id);
+        if (tw) tw->setAutoConfirm(checked);
+    }
+    if (checked) {
+        statusBar()->setStyleSheet(
+            "QStatusBar {"
+            "  background: #E8853B;"
+            "  color: #FFFFFF;"
+            "  font-weight: 700;"
+            "  font-size: 13px;"
+            "}");
+        statusBar()->showMessage("⚡ 全自动 AI 接管模式已开启 — 将自动确认所有提示");
+    } else {
+        statusBar()->setStyleSheet(QString());
+        statusBar()->showMessage("自动确认已关闭", 2000);
+    }
+}
 
 void MainWindow::onOpenFolder()
 {
@@ -290,11 +321,19 @@ void MainWindow::onChangeTheme(const QString &themeKey)
 
     // Propagate to all open terminal widgets
     for (const QString &id : m_sessionMgr->sessionIds()) {
-        applyThemeToTerminal(m_sessionMgr->widgetForSession(id));
+        TerminalWidget *tw = m_sessionMgr->widgetForSession(id);
+        if (tw) applyThemeToTerminal(tw);
     }
 
-    statusBar()->showMessage(
-        QString("主题已切换为：%1").arg(ThemeManager::themeName(theme)), 3000);
+    // Re-apply auto-confirm warning if active
+    if (m_autoConfirmAction->isChecked()) {
+        statusBar()->setStyleSheet(
+            "QStatusBar { background: #E8853B; color: #FFFFFF; font-weight: 700; font-size: 13px; }");
+        statusBar()->showMessage("⚡ 全自动 AI 接管模式已开启 — 将自动确认所有提示");
+    } else {
+        statusBar()->showMessage(
+            QString("主题已切换为：%1").arg(ThemeManager::themeName(theme)), 3000);
+    }
 }
 
 void MainWindow::onUpdateStatusBar()

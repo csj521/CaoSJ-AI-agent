@@ -24,6 +24,7 @@ protected:
 private slots:
     void onNewSession();
     void onOpenFolder();
+    void onAutoConfirmToggled(bool checked);
     void onShowInstaller();
     void onShowSettings();
     void onCloseCurrentTab();
@@ -51,6 +52,7 @@ private:
 
     // Actions
     QAction *m_openFolderAction   = nullptr;
+    QAction *m_autoConfirmAction  = nullptr;
     QAction *m_newSessionAction   = nullptr;
     QAction *m_downloadAction     = nullptr;
     QAction *m_settingsAction     = nullptr;

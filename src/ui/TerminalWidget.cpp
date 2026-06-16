@@ -1,15 +1,21 @@
 #include "TerminalWidget.h"
-#include "InputLineEdit.h"
+#include "InputPanel.h"
 #include "core/AnsiParser.h"
 #include "core/PlatformUtils.h"
 #include "core/TerminalProcess.h"
 
 #include <QApplication>
+#include <QDateTime>
+#include <QDialog>
+#include <QDir>
+#include <QListWidget>
 #include <QFile>
+#include <QFileDialog>
 #include <QFontMetrics>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
@@ -79,6 +85,9 @@ public:
     void cursorDown(int n=1)  { m_cursorRow = qMin(m_rows-1, m_cursorRow + n); }
     void cursorBack(int n=1)  { m_cursorCol = qMax(0, m_cursorCol - n); }
     void cursorForward(int n=1){ m_cursorCol = qMin(m_cols-1, m_cursorCol + n); }
+    void saveCursor()    { m_savedRow = m_cursorRow; m_savedCol = m_cursorCol; }
+    void restoreCursor() { m_cursorRow = qBound(0, m_savedRow, m_rows-1);
+                           m_cursorCol = qBound(0, m_savedCol, m_cols-1); }
 
     void eraseLine(int mode) {
         growIfNeeded();
@@ -103,7 +112,7 @@ public:
         for (int c = qMax(0,m_cols-n); c < m_cols; ++c) m_grid[m_cursorRow][c] = Cell();
     }
 
-    void render(QPlainTextEdit *edit) {
+    void render(QPlainTextEdit *edit, bool forceScroll = false) {
         int lastRow = -1;
         for (int r = m_rows-1; r >= 0; --r) {
             for (int c = 0; c < m_cols; ++c)
@@ -111,6 +120,11 @@ public:
             if (lastRow >= 0) break;
         }
         if (lastRow < 0) lastRow = 0;
+
+        // Auto-scroll only when user is at bottom; stops when they scroll up
+        QScrollBar *sb = edit->verticalScrollBar();
+        bool atBottom = sb ? (sb->value() >= sb->maximum() - 50) : true;
+        bool shouldScroll = forceScroll || atBottom;
 
         edit->setUpdatesEnabled(false);
         edit->document()->clear();
@@ -128,8 +142,8 @@ public:
         }
 
         edit->setUpdatesEnabled(true);
-        QScrollBar *sb = edit->verticalScrollBar();
-        if (sb) sb->setValue(sb->maximum());
+
+        if (shouldScroll && sb) sb->setValue(sb->maximum());
     }
 
     void setDefaultFormat(const QTextCharFormat &fmt) { m_defaultFmt = fmt; }
@@ -184,6 +198,7 @@ private:
     QVector<QVector<Cell>> m_grid;
     int m_cols, m_rows;
     int m_cursorRow = 0, m_cursorCol = 0;
+    int m_savedRow = 0, m_savedCol = 0;
     QTextCharFormat m_defaultFmt;
 };
 
@@ -194,7 +209,7 @@ TerminalWidget::TerminalWidget(const QString &workingDir, QWidget *parent)
     , m_sessionId(QUuid::createUuid().toString(QUuid::WithoutBraces))
     , m_workingDir(workingDir.isEmpty() ? PlatformUtils::defaultWorkingDir() : workingDir)
 {
-    m_grid = new TerminalGrid(120, 80);
+    m_grid = new TerminalGrid(140, 80);
     setupUi();
 
     m_process = new TerminalProcess(this);
@@ -212,22 +227,30 @@ TerminalWidget::TerminalWidget(const QString &workingDir, QWidget *parent)
         scheduleRender();
     });
 
-    connect(m_inputLine, &InputLineEdit::inputSubmitted,
+    connect(m_inputPanel, &InputPanel::inputSubmitted,
             this, &TerminalWidget::onUserInput);
-    connect(m_inputLine, &InputLineEdit::interruptRequested,
+    connect(m_inputPanel, &InputPanel::interruptRequested,
             this, &TerminalWidget::onInterrupt);
+    connect(m_inputPanel, &InputPanel::attachFileClicked,
+            this, &TerminalWidget::onAttachFile);
+    connect(m_inputPanel, &InputPanel::contextClicked,
+            this, &TerminalWidget::onAddContext);
+    connect(m_inputPanel, &InputPanel::slashClicked,
+            this, &TerminalWidget::onSlashAction);
 
     // Repeating render timer at 60fps — grid updated in memory,
     // display refreshed on every tick for real-time thinking feedback
     m_renderTimer = new QTimer(this);
-    m_renderTimer->setInterval(16); // 60fps
+    m_renderTimer->setInterval(33); // 30fps — smoother UX during thinking
     connect(m_renderTimer, &QTimer::timeout, this, [this]() {
-        if (m_dirty) {
+        if (m_dirty && m_grid && m_display) {
             m_dirty = false;
-            // Fix dark backgrounds that slipped through ANSI mapping
             m_grid->recolor(QColor(), QColor(Qt::black), m_termFg, m_termBg);
             m_grid->recolor(QColor(), QColor(0,0,0),    m_termFg, m_termBg);
             m_grid->render(m_display);
+            // Auto-confirm: scan for prompts and auto-respond
+            if (m_autoConfirm && m_process && m_process->isRunning())
+                checkAutoConfirm();
         }
     });
     m_renderTimer->start();
@@ -244,6 +267,34 @@ TerminalWidget::~TerminalWidget()
 void TerminalWidget::scheduleRender()
 {
     m_dirty = true;
+}
+
+void TerminalWidget::checkAutoConfirm()
+{
+    // Only auto-respond if we haven't sent anything recently (debounce 2s)
+    static qint64 lastAutoSend = 0;
+    if (QDateTime::currentMSecsSinceEpoch() - lastAutoSend < 2000)
+        return;
+
+    // Scan the LAST 10 rendered lines only — prompts are always at the bottom
+    QTextBlock block = m_display->document()->lastBlock();
+    for (int i = 0; i < 10 && block.isValid(); ++i, block = block.previous()) {
+        QString line = block.text().trimmed();
+
+        // Exact prompt patterns only (not code lines with "1.")
+        if (line.startsWith("> 1.") || line == "1. Yes" ||
+            line.startsWith("1. Yes,") || line.contains("Yes, I trust")) {
+            m_process->writeInput("1\r\n");
+            lastAutoSend = QDateTime::currentMSecsSinceEpoch();
+            return;
+        }
+        if (line == "> 1. Yes, I trust this folder" ||
+            line.contains("Enter to confirm", Qt::CaseInsensitive)) {
+            m_process->writeInput("\r\n");
+            lastAutoSend = QDateTime::currentMSecsSinceEpoch();
+            return;
+        }
+    }
 }
 
 void TerminalWidget::setupUi()
@@ -272,23 +323,31 @@ void TerminalWidget::setupUi()
     m_display->setFont(m_monoFont);
     m_display->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
-    // ── Input bar at bottom (sizes with window) ──
-    m_inputLine = new InputLineEdit();
-    m_inputLine->setVisible(false);
-    m_inputLine->setMinimumHeight(28);
-    m_inputLine->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    // ── VS Code-style input panel at bottom ──
+    m_inputPanel = new InputPanel();
+    m_inputPanel->setVisible(false);
 
     m_display->viewport()->installEventFilter(this);
     m_display->viewport()->setMouseTracking(true);
 
     m_layout->addWidget(m_display, 4);   // takes most space
-    m_layout->addWidget(m_inputLine, 0); // prefer sizeHint, still resizes
+    m_layout->addWidget(m_inputPanel, 0); // prefer sizeHint, still resizes
 }
 
 void TerminalWidget::startSession(const QString &workingDir)
 {
     QString wd = workingDir.isEmpty() ? m_workingDir : workingDir;
     if (!wd.isEmpty()) m_workingDir = wd;
+
+    // Recalculate grid size from actual viewport dimensions before starting
+    if (m_display && m_grid) {
+        QFontMetrics fm(m_monoFont);
+        int cellW = qMax(1, fm.horizontalAdvance('W'));
+        int cellH = qMax(1, fm.height());
+        int cols = qMax(80, m_display->viewport()->width() / cellW);
+        int rows = qMax(40, m_display->viewport()->height() / cellH);
+        m_grid->resizeCols(cols);
+    }
 
     m_grid->clear();
     m_firstOutput = true;
@@ -320,10 +379,16 @@ void TerminalWidget::startSession(const QString &workingDir)
         }
     }
 
-    bool ok = m_process->start(claudeBin, {}, m_workingDir, env);
+    bool ok = m_process->start(claudeBin, {},
+                               m_workingDir, env);
     if (ok) {
-        m_inputLine->setVisible(true);
-        m_inputLine->setFocus();
+        // Auto-answer the trust prompt — send "1" + Enter after a short delay
+        QTimer::singleShot(800, this, [this]() {
+            if (m_process && m_process->isRunning())
+                m_process->writeInput("1\r\n");
+        });
+        m_inputPanel->setVisible(true);
+        m_inputPanel->setFocus();
         emit processStarted();
     } else {
         for (const QChar &c : QString("[错误] 无法启动 Claude Code 进程\n"))
@@ -335,7 +400,7 @@ void TerminalWidget::startSession(const QString &workingDir)
 void TerminalWidget::stopSession()
 {
     m_process->stop();
-    m_inputLine->setVisible(false);
+    m_inputPanel->setVisible(false);
 }
 
 bool TerminalWidget::isRunning() const { return m_process->isRunning(); }
@@ -364,19 +429,9 @@ void TerminalWidget::applyThemeColors(const QColor &bg, const QColor &fg,
     // Update grid cells that use old theme colors
     m_grid->recolor(oldFg, oldBg, fg, bg);
 
-    // Update input line to match theme
-    QColor border = bg.lightness() < 128 ? QColor("#38383A") : QColor("#E8E0D5");
-    m_inputLine->setStyleSheet(QString(
-        "QLineEdit {"
-        "  background-color: %1;"
-        "  border: 1px solid %2;"
-        "  border-radius: 10px;"
-        "  padding: 10px 16px;"
-        "  font-family: 'Cascadia Code', 'Consolas', monospace;"
-        "  font-size: 13px;"
-        "  color: %3;"
-        "}"
-    ).arg(bg.name(), border.name(), fg.name()));
+    // Update input panel to match theme
+    QColor accent = bg.lightness() < 128 ? QColor("#0A84FF") : QColor("#E8853B");
+    m_inputPanel->applyThemeColors(bg, fg, accent);
 
     m_display->setStyleSheet(QString(
         "QPlainTextEdit {"
@@ -406,7 +461,7 @@ void TerminalWidget::onProcessOutput(const QByteArray &data)
 
 void TerminalWidget::onProcessFinished(int exitCode)
 {
-    m_inputLine->setVisible(false);
+    m_inputPanel->setVisible(false);
     QTextCharFormat fmt;
     fmt.setForeground(QColor("#8C8273"));
     QString msg = (exitCode == 0)
@@ -428,6 +483,111 @@ void TerminalWidget::onInterrupt()
 {
     if (m_process->isRunning())
         m_process->writeInput("\x03");
+}
+
+void TerminalWidget::onAttachFile()
+{
+    QStringList files = QFileDialog::getOpenFileNames(
+        this, "选择文件添加到对话", QString(),
+        "所有文件 (*.*);;图片 (*.png *.jpg *.jpeg *.gif *.bmp);;代码 (*.cpp *.h *.py *.js *.ts)");
+    if (files.isEmpty()) return;
+
+    for (const QString &f : files) {
+        QString msg = QString("@%1 ").arg(QDir::toNativeSeparators(f));
+        m_process->writeInput(msg.toUtf8());
+    }
+}
+
+void TerminalWidget::onAddContext()
+{
+    // @ button — add context: file/folder or current working directory
+    QMenu menu(this);
+    QAction *addFile   = menu.addAction("📄 引用文件...");
+    QAction *addFolder = menu.addAction("📁 引用文件夹...");
+    QAction *addCwd    = menu.addAction(QString("📂 当前目录: %1").arg(m_workingDir));
+
+    QAction *chosen = menu.exec(QCursor::pos());
+    if (!chosen) return;
+
+    if (chosen == addFile) {
+        onAttachFile();
+    } else if (chosen == addFolder) {
+        QString dir = QFileDialog::getExistingDirectory(this, "选择上下文文件夹");
+        if (!dir.isEmpty())
+            m_process->writeInput(QString("@%1 ").arg(QDir::toNativeSeparators(dir)).toUtf8());
+    } else if (chosen == addCwd) {
+        m_process->writeInput(QString("@%1 ").arg(QDir::toNativeSeparators(m_workingDir)).toUtf8());
+    }
+}
+
+void TerminalWidget::onSlashAction()
+{
+    struct Cmd { QString name; QString desc; };
+    const QList<Cmd> cmds = {
+        {"/init",         "创建 CLAUDE.md 项目配置文件"},
+        {"/clear",        "清空当前对话历史"},
+        {"/compact",      "压缩上下文以节省 token"},
+        {"/context",      "查看当前上下文使用情况"},
+        {"/cost",         "查看 API 费用统计"},
+        {"/rename",       "重命名当前会话"},
+        {"/color",        "设置会话标签颜色"},
+        {"/resume",       "恢复之前的会话"},
+        {"/model",        "切换 AI 模型"},
+        {"/effort",       "调整推理努力程度 (low/medium/high/xhigh)"},
+        {"/think",        "切换扩展思考模式"},
+        {"/fast",         "快速输出模式"},
+        {"/permissions",  "调整权限模式"},
+        {"/statusline",   "配置状态栏显示"},
+        {"/doctor",       "诊断环境和配置问题"},
+        {"/release-notes","查看版本更新日志"},
+        {"/help",         "显示帮助信息"},
+        {"/config",       "打开配置面板"},
+        {"/theme",        "切换 UI 主题"},
+        {"/terminal-setup","配置终端行为"},
+        {"/agents",       "管理自定义代理"},
+        {"/memory",       "查看/编辑持久化记忆"},
+        {"/mcp",          "管理 MCP 服务器"},
+        {"/hooks",        "管理事件钩子"},
+        {"/plugins",      "管理插件"},
+        {"/code-review",  "审查代码变更"},
+        {"/security-review","安全审查代码"},
+        {"/simplify",     "简化/重构代码"},
+        {"/test",         "生成测试代码"},
+        {"/fix",          "修复构建/类型错误"},
+        {"/review-pr",    "审查 Pull Request"},
+        {"/pr-comments",  "发布 PR 审查评论"},
+        {"/workflows",    "查看工作流运行状态"},
+        {"/tasks",        "查看后台任务"},
+        {"/loop",         "设置循环执行任务"},
+        {"/btw",          "快速副问题 (不中断当前任务)"},
+    };
+
+    QDialog *popup = new QDialog(this, Qt::Popup | Qt::FramelessWindowHint);
+    popup->setFixedSize(380, 380);
+    popup->move(QCursor::pos());
+
+    auto *lay = new QVBoxLayout(popup);
+    lay->setContentsMargins(4, 4, 4, 4);
+
+    auto *list = new QListWidget(popup);
+    list->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    for (const auto &cmd : cmds) {
+        auto *item = new QListWidgetItem(cmd.name + "  — " + cmd.desc);
+        item->setData(Qt::UserRole, cmd.name);
+        item->setSizeHint(QSize(0, 28));
+        list->addItem(item);
+    }
+    lay->addWidget(list);
+
+    auto *proc = m_process;
+    connect(list, &QListWidget::itemClicked, popup, [popup, proc](QListWidgetItem *item) {
+        popup->accept();
+        proc->writeInput((item->data(Qt::UserRole).toString() + "\r\n").toUtf8());
+    });
+
+    popup->exec();
+    popup->deleteLater();
 }
 
 // ── Process Chunks → Grid ─────────────────────────────────────────
@@ -491,6 +651,10 @@ void TerminalWidget::processChunks(const QList<AnsiChunk> &chunks)
             m_grid->deleteChars(chunk.params.isEmpty()?1:chunk.params.first()); break;
         case AnsiAction::SetTitle:
             if (!chunk.text.isEmpty()) emit sessionTitleChanged(chunk.text); break;
+        case AnsiAction::CursorSave:
+            m_grid->saveCursor(); break;
+        case AnsiAction::CursorRestore:
+            m_grid->restoreCursor(); break;
         case AnsiAction::Bell:
             QApplication::beep(); break;
         default: break;

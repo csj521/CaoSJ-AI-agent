@@ -5,7 +5,7 @@
 
 /* ---- Global ---- */
 QWidget {
-    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-family: "Cascadia Code", "Consolas", "Microsoft YaHei", monospace;
     font-size: 13px;
     color: #F5F5F7;
     background-color: #1C1C1E;
@@ -21,6 +21,7 @@ QToolBar {
     border-bottom: 1px solid #38383A;
     padding: 6px 10px;
     spacing: 6px;
+    font-weight: 600;
 }
 
 QToolBar QToolButton {
@@ -29,6 +30,8 @@ QToolBar QToolButton {
     border-radius: 8px;
     padding: 8px;
     margin: 2px;
+    color: #0A84FF;
+    font-weight: 600;
 }
 
 QToolBar QToolButton:hover {
@@ -40,7 +43,9 @@ QToolBar QToolButton:pressed {
 }
 
 QToolBar QToolButton:checked {
-    background: rgba(10, 132, 255, 0.20);
+    background: #0A84FF;
+    color: #FFFFFF;
+    border-radius: 6px;
 }
 
 /* ---- Tab Widget ---- */
@@ -56,9 +61,9 @@ QTabBar::tab {
     border-bottom: 2px solid transparent;
     padding: 10px 20px;
     margin-right: 2px;
-    color: #98989D;
+    color: #8E8E93;
     font-size: 13px;
-    font-weight: 500;
+    font-weight: 600;
 }
 
 QTabBar::tab:hover {
@@ -69,6 +74,7 @@ QTabBar::tab:hover {
 
 QTabBar::tab:selected {
     color: #0A84FF;
+    font-weight: 700;
     border-bottom: 2px solid #0A84FF;
 }
 
@@ -79,6 +85,35 @@ QTabBar::tab:selected:hover {
 QTabBar::close-button:hover {
     background: rgba(255, 69, 58, 0.20);
     border-radius: 4px;
+}
+
+/* ---- Menu Bar ---- */
+QMenuBar {
+    background: transparent;
+    border: none;
+    color: #E5E5EA;
+    font-weight: 600;
+    font-size: 13px;
+    padding: 4px 0;
+}
+
+QMenuBar::item {
+    padding: 6px 12px;
+    border-radius: 6px;
+}
+
+QMenuBar::item:selected {
+    background: rgba(10, 132, 255, 0.16);
+}
+
+/* ---- Status Bar ---- */
+QStatusBar {
+    background: rgba(28, 28, 30, 0.88);
+    border-top: 1px solid #38383A;
+    color: #8E8E93;
+    font-weight: 600;
+    font-size: 12px;
+    padding: 4px 12px;
 }
 
 /* ---- Terminal (QPlainTextEdit) ---- */

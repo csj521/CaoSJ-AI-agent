@@ -44,8 +44,8 @@ TerminalProcess::TerminalProcess(QObject *parent)
     m_useConPty = (pCreatePseudoConsole && pResizePseudoConsole && pClosePseudoConsole);
 #endif
     ZeroMemory(&m_termSize, sizeof(m_termSize));
-    m_termSize.X = 120;
-    m_termSize.Y = 40;
+    m_termSize.X = 140;
+    m_termSize.Y = 50;
 }
 
 TerminalProcess::~TerminalProcess()

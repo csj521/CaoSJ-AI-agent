@@ -96,12 +96,7 @@ void ThemeManager::applyThemeToApp(AppTheme theme, QApplication *app)
 
     app->setStyle(QStyleFactory::create("Fusion"));
     app->setStyleSheet(styleSheet);
-
-    // 3. Force full repaint — ensures all widgets pick up new palette + QSS
-    app->setPalette(pal); // re-apply after stylesheet
-    for (QWidget *w : app->allWidgets()) {
-        w->setPalette(pal);
-    }
+    app->setPalette(pal);
 
     m_currentTheme = theme;
     emit themeChanged(theme);

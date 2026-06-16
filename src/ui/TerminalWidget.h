@@ -5,7 +5,7 @@
 
 class TerminalProcess;
 class AnsiParser;
-class InputLineEdit;
+class InputPanel;
 class TerminalGrid;
 class QPlainTextEdit;
 class QTimer;
@@ -32,6 +32,8 @@ public:
     void scheduleRender();
     void applyThemeColors(const QColor &bg, const QColor &fg,
                           const QColor &selection);
+    void setAutoConfirm(bool enabled) { m_autoConfirm = enabled; }
+    bool autoConfirm() const { return m_autoConfirm; }
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
@@ -47,14 +49,18 @@ private slots:
     void onProcessFinished(int exitCode);
     void onUserInput(const QString &text);
     void onInterrupt();
+    void onAttachFile();
+    void onAddContext();
+    void onSlashAction();
 
 private:
     void setupUi();
     void processChunks(const QList<AnsiChunk> &chunks);
+    void checkAutoConfirm();
 
     TerminalProcess  *m_process   = nullptr;
     AnsiParser       *m_ansiParser = nullptr;
-    InputLineEdit    *m_inputLine  = nullptr;
+    InputPanel       *m_inputPanel = nullptr;
     TerminalGrid     *m_grid        = nullptr;
     QPlainTextEdit   *m_display     = nullptr;
     QTimer           *m_renderTimer = nullptr;
@@ -68,4 +74,5 @@ private:
     QColor m_termFg = QColor("#3D3226");
     bool m_firstOutput = true;
     bool m_dirty = false;
+    bool m_autoConfirm = false;
 };

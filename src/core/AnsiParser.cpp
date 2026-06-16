@@ -177,10 +177,10 @@ void AnsiParser::processNormalChar(char c)
             m_state = StateOSC;
             m_oscString.clear();
         } else if (c == '7') {
-            // Save cursor (no-op for now)
+            emitAction(AnsiAction::CursorSave);
             m_state = StateNormal;
         } else if (c == '8') {
-            // Restore cursor (no-op)
+            emitAction(AnsiAction::CursorRestore);
             m_state = StateNormal;
         } else if (c == 'c') {
             // Reset to initial state

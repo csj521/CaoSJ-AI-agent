@@ -7,6 +7,7 @@ set(SOURCES
     ui/InstallerDialog.cpp
     ui/SettingsDialog.cpp
     ui/InputLineEdit.cpp
+    ui/InputPanel.cpp
     core/TerminalProcess.cpp
     core/AnsiParser.cpp
     core/SessionManager.cpp
@@ -25,6 +26,7 @@ set(HEADERS
     ui/InstallerDialog.h
     ui/SettingsDialog.h
     ui/InputLineEdit.h
+    ui/InputPanel.h
     core/TerminalProcess.h
     core/AnsiParser.h
     core/SessionManager.h

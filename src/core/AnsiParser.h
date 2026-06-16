@@ -40,6 +40,8 @@ enum class AnsiAction {
     SetTitle,
     Bell,
     CarriageReturn,
+    CursorSave,
+    CursorRestore,
     LineFeed,
     Tab,
 };
